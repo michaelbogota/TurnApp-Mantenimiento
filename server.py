@@ -2,7 +2,8 @@
 """TurnApp MVP: servidor HTTP + API JSON + SQLite (solo biblioteca estandar).
 
 Uso:  python3 server.py        ->  http://127.0.0.1:8000
-Variables opcionales: TURNAPP_DB (ruta de la base), TURNAPP_PORT.
+Variables opcionales: TURNAPP_DB (ruta de la base), TURNAPP_PORT,
+TURNAPP_OPEN_HOUR y TURNAPP_CLOSE_HOUR (horario de atencion, por defecto 9 y 18).
 """
 import hashlib
 import hmac
@@ -23,7 +24,18 @@ DB = os.environ.get("TURNAPP_DB", os.path.join(BASE, "turnapp.db"))
 HOST = "127.0.0.1"  # solo local: el MVP no esta pensado para exponerse a internet
 PORT = int(os.environ.get("TURNAPP_PORT", "8000"))
 
-SLOTS = [f"{h:02d}:{m:02d}" for h in range(9, 18) for m in (0, 30)]
+
+
+def build_slots(open_hour, close_hour):
+    """Horas de atencion cada 30 minutos entre la apertura (inclusive) y el cierre (exclusive)."""
+    if not (isinstance(open_hour, int) and isinstance(close_hour, int) and 0 <= open_hour < close_hour <= 24):
+        raise ValueError("Horario inválido: TURNAPP_OPEN_HOUR debe ser menor que TURNAPP_CLOSE_HOUR (0 a 24)")
+    return [f"{h:02d}:{m:02d}" for h in range(open_hour, close_hour) for m in (0, 30)]
+
+
+OPEN_HOUR = int(os.environ.get("TURNAPP_OPEN_HOUR", "9"))
+CLOSE_HOUR = int(os.environ.get("TURNAPP_CLOSE_HOUR", "18"))
+SLOTS = build_slots(OPEN_HOUR, CLOSE_HOUR)
 SESSION_TTL = 8 * 3600
 MAX_BODY = 10_000
 MAX_ACTIVE_TURNS = 3
