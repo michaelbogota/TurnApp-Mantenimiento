@@ -195,6 +195,7 @@ def shops(c, user, body, **_):
 def slots(c, user, body, query=None, **_):
     barber_id = query.get("barber_id", [""])[0]
     require(barber_id.isdigit(), 400, "barber_id inválido")
+    require(c.execute("SELECT 1 FROM barbers WHERE id=?", (barber_id,)).fetchone(), 404, "Barbero no encontrado")
     d = parse_date(query.get("date", [""])[0])
     require(date.today() <= d <= date.today() + timedelta(days=30), 400, "Fecha fuera del rango permitido (30 días)")
     taken = {r["time"] for r in c.execute(
