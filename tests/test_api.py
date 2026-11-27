@@ -246,7 +246,7 @@ class TurnAppApi(unittest.TestCase):
         self.assertEqual(call("GET", "/api/barber/summary", token=tk)[0], 403)
         self.assertEqual(call("GET", "/api/barber/summary")[0], 401)
         bt = call("POST", "/api/login", {"email": "barbero2@turnapp.test", "password": BARBER_PW})[1]["token"]
-        self.assertEqual(call("GET", "/api/barber/summary?date=mañana", token=bt)[0], 400)
+        self.assertEqual(call("GET", "/api/barber/summary?date=2026-13-45", token=bt)[0], 400)
 
     @unittest.skipUnless(REMOTE, "el límite por IP solo existe en la versión desplegada en AWS")
     def test_99_limite_de_solicitudes_por_ip(self):
