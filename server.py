@@ -295,6 +295,21 @@ def barber_agenda(c, user, body, query=None, **_):
     return 200, [dict(r) for r in rows]
 
 
+def barber_summary(c, user, body, query=None, **_):
+    """HU-05: resumen del dia del barbero (turnos por estado e ingreso de los atendidos)."""
+    require(user and user["role"] == "barbero", 403, "No autorizado")
+    d = parse_date(query.get("date", [date.today().isoformat()])[0])
+    out = {"date": d.isoformat(), "pendiente": 0, "atendido": 0, "cancelado": 0, "income": 0}
+    rows = c.execute("SELECT t.status, COUNT(*) AS n, COALESCE(SUM(sv.price), 0) AS total FROM turns t "
+                     "JOIN services sv ON sv.id=t.service_id WHERE t.barber_id=? AND t.date=? GROUP BY t.status",
+                     (user["barber_id"], d.isoformat())).fetchall()
+    for r in rows:
+        out[r["status"]] = r["n"]
+        if r["status"] == "atendido":
+            out["income"] = r["total"]
+    return 200, out
+
+
 def set_status(c, user, body, turn_id=None, **_):
     require(user and user["role"] == "barbero", 403, "No autorizado")
     status = body.get("status")
@@ -319,6 +334,7 @@ ROUTES = [
     ("POST", re.compile(r"^/api/turns/(?P<turn_id>\d+)/reschedule$"), reschedule_turn),
     ("POST", re.compile(r"^/api/turns/(?P<turn_id>\d+)/status$"), set_status),
     ("GET", re.compile(r"^/api/barber/agenda$"), barber_agenda),
+    ("GET", re.compile(r"^/api/barber/summary$"), barber_summary),
 ]
 
 
