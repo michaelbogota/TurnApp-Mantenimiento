@@ -149,6 +149,11 @@ def register(c, user, body, **_):
     return 201, {"ok": True}
 
 
+def purge_expired_sessions(c):
+    """HU-02: elimina las sesiones vencidas y devuelve cuantas borro."""
+    return c.execute("DELETE FROM sessions WHERE expires<=?", (time.time(),)).rowcount
+
+
 def login(c, user, body, **_):
     email = clean_text(body.get("email"), "Correo", 5, 320).lower()
     password = body.get("password")
@@ -161,6 +166,7 @@ def login(c, user, body, **_):
         FAILED[email] = (tries, time.time() + 60 if tries >= 5 else 0)
         raise ApiError(401, "Correo o contraseña incorrectos")
     FAILED.pop(email, None)
+    purge_expired_sessions(c)
     token = secrets.token_urlsafe(32)
     c.execute("INSERT INTO sessions VALUES (?,?,?)",
               (hashlib.sha256(token.encode()).hexdigest(), row["id"], time.time() + SESSION_TTL))

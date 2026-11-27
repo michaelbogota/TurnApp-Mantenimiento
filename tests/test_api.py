@@ -69,6 +69,24 @@ class HorarioConfigurable(unittest.TestCase):
                 self.server.build_slots(apertura, cierre)
 
 
+class LimpiezaDeSesiones(unittest.TestCase):
+    """HU-02: las sesiones vencidas se eliminan y las vigentes se conservan."""
+
+    def test_purga_sesiones_vencidas(self):
+        sys.path.insert(0, ROOT)
+        import server
+        with tempfile.TemporaryDirectory() as tmp:
+            server.DB = os.path.join(tmp, "sesiones.db")
+            server.init_db()
+            with server.db() as c:
+                uid = c.execute("SELECT id FROM users LIMIT 1").fetchone()["id"]
+                c.execute("INSERT INTO sessions VALUES ('vencida', ?, ?)", (uid, time.time() - 10))
+                c.execute("INSERT INTO sessions VALUES ('vigente', ?, ?)", (uid, time.time() + 3600))
+                self.assertEqual(server.purge_expired_sessions(c), 1)
+                restantes = [r["token_hash"] for r in c.execute("SELECT token_hash FROM sessions")]
+            self.assertEqual(restantes, ["vigente"])
+
+
 class TurnAppApi(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
