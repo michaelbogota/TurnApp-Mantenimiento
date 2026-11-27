@@ -202,6 +202,32 @@ class TurnAppApi(unittest.TestCase):
         except urllib.error.HTTPError as e:
             self.assertEqual(e.code, 400)
 
+    def test_15_reprogramar_turno(self):
+        tk = new_client("reprograma")
+        _, r = call("POST", "/api/turns", {"barber_id": 3, "service_id": 5, "date": self.day, "time": "10:00"}, tk)
+        s, _ = call("POST", f"/api/turns/{r['id']}/reschedule", {"date": self.day, "time": "10:30"}, tk)
+        self.assertEqual(s, 200)
+        slots = {x["time"]: x["available"] for x in call("GET", f"/api/slots?barber_id=3&date={self.day}")[1]}
+        self.assertTrue(slots["10:00"])       # el horario anterior queda libre
+        self.assertFalse(slots["10:30"])      # el nuevo queda ocupado
+        mine = call("GET", "/api/turns/mine", token=tk)[1]
+        self.assertEqual(mine[0]["time"], "10:30")
+
+    def test_16_reprogramar_a_horario_ocupado(self):
+        a, b = new_client("repro_a"), new_client("repro_b")
+        call("POST", "/api/turns", {"barber_id": 3, "service_id": 5, "date": self.day, "time": "12:00"}, b)
+        _, r = call("POST", "/api/turns", {"barber_id": 3, "service_id": 5, "date": self.day, "time": "12:30"}, a)
+        self.assertEqual(call("POST", f"/api/turns/{r['id']}/reschedule", {"date": self.day, "time": "12:00"}, a)[0], 409)
+
+    def test_17_reprogramar_turno_ajeno_o_invalido(self):
+        a, b = new_client("repro_duenio"), new_client("repro_intruso")
+        _, r = call("POST", "/api/turns", {"barber_id": 3, "service_id": 5, "date": self.day, "time": "13:00"}, a)
+        url = f"/api/turns/{r['id']}/reschedule"
+        self.assertEqual(call("POST", url, {"date": self.day, "time": "13:30"}, b)[0], 404)  # turno ajeno
+        ayer = (date.today() - timedelta(days=1)).isoformat()
+        self.assertEqual(call("POST", url, {"date": ayer, "time": "13:30"}, a)[0], 400)      # fecha pasada
+        self.assertEqual(call("POST", url, {"date": self.day, "time": "13:00"}, a)[0], 400)  # mismo horario
+
     @unittest.skipUnless(REMOTE, "el límite por IP solo existe en la versión desplegada en AWS")
     def test_99_limite_de_solicitudes_por_ip(self):
         """Una inundación de intentos de ingreso desde una IP recibe 429 sin ejecutar el hash de contraseñas.

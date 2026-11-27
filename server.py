@@ -225,6 +225,34 @@ def create_turn(c, user, body, **_):
     return 201, {"id": cur.lastrowid}
 
 
+def check_slot(date_value, hour):
+    """Valida fecha y hora de un turno (rango de 30 dias, hora de atencion, no pasada) y devuelve la fecha."""
+    d = parse_date(date_value)
+    require(hour in SLOTS, 400, "Hora inválida")
+    require(date.today() <= d <= date.today() + timedelta(days=30), 400, "Fecha fuera del rango permitido (30 días)")
+    require(not slot_is_past(d.isoformat(), hour), 400, "Esa hora ya pasó")
+    return d
+
+
+def reschedule_turn(c, user, body, turn_id=None, **_):
+    """HU-04: el cliente cambia la fecha u hora de un turno pendiente propio."""
+    require(user and user["role"] == "cliente", 403, "No autorizado")
+    t = c.execute("SELECT * FROM turns WHERE id=? AND user_id=?", (turn_id, user["id"])).fetchone()
+    require(t, 404, "Turno no encontrado")
+    require(t["status"] == "pendiente", 409, "Solo se pueden reprogramar turnos pendientes")
+    starts = datetime.strptime(f"{t['date']} {t['time']}", "%Y-%m-%d %H:%M")
+    require(starts - datetime.now() >= timedelta(minutes=CANCEL_MIN_MINUTES), 409,
+            f"Solo se puede reprogramar hasta {CANCEL_MIN_MINUTES} minutos antes del turno")
+    new_hour = body.get("time")
+    d = check_slot(body.get("date"), new_hour)
+    require((d.isoformat(), new_hour) != (t["date"], t["time"]), 400, "El nuevo horario es igual al actual")
+    try:
+        c.execute("UPDATE turns SET date=?, time=? WHERE id=?", (d.isoformat(), new_hour, turn_id))
+    except sqlite3.IntegrityError:
+        raise ApiError(409, "Ese horario ya está ocupado. Elija otro")
+    return 200, {"ok": True}
+
+
 TURN_SQL = """SELECT t.id,t.date,t.time,t.status,t.barber_id,sh.name AS shop,b.name AS barber,
   sv.name AS service,sv.price,sv.minutes,u.name AS client
   FROM turns t JOIN barbers b ON b.id=t.barber_id JOIN shops sh ON sh.id=b.shop_id
@@ -288,6 +316,7 @@ ROUTES = [
     ("POST", re.compile(r"^/api/turns$"), create_turn),
     ("GET", re.compile(r"^/api/turns/mine$"), my_turns),
     ("POST", re.compile(r"^/api/turns/(?P<turn_id>\d+)/cancel$"), cancel_turn),
+    ("POST", re.compile(r"^/api/turns/(?P<turn_id>\d+)/reschedule$"), reschedule_turn),
     ("POST", re.compile(r"^/api/turns/(?P<turn_id>\d+)/status$"), set_status),
     ("GET", re.compile(r"^/api/barber/agenda$"), barber_agenda),
 ]
