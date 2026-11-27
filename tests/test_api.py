@@ -228,6 +228,26 @@ class TurnAppApi(unittest.TestCase):
         self.assertEqual(call("POST", url, {"date": ayer, "time": "13:30"}, a)[0], 400)      # fecha pasada
         self.assertEqual(call("POST", url, {"date": self.day, "time": "13:00"}, a)[0], 400)  # mismo horario
 
+    def test_18_resumen_del_dia_del_barbero(self):
+        bt = call("POST", "/api/login", {"email": "barbero2@turnapp.test", "password": BARBER_PW})[1]["token"]
+        dia = (date.today() + timedelta(days=21)).isoformat()
+        antes = call("GET", f"/api/barber/summary?date={dia}", token=bt)[1]
+        a, b = new_client("resumen_a"), new_client("resumen_b")
+        _, r1 = call("POST", "/api/turns", {"barber_id": 3, "service_id": 5, "date": dia, "time": "09:00"}, a)
+        call("POST", "/api/turns", {"barber_id": 3, "service_id": 5, "date": dia, "time": "09:30"}, b)
+        self.assertEqual(call("POST", f"/api/turns/{r1['id']}/status", {"status": "atendido"}, bt)[0], 200)
+        despues = call("GET", f"/api/barber/summary?date={dia}", token=bt)[1]
+        self.assertEqual(despues["pendiente"] - antes["pendiente"], 1)
+        self.assertEqual(despues["atendido"] - antes["atendido"], 1)
+        self.assertEqual(despues["income"] - antes["income"], 18000)  # corte clasico
+
+    def test_19_resumen_solo_para_barberos(self):
+        tk = new_client("resumen_cliente")
+        self.assertEqual(call("GET", "/api/barber/summary", token=tk)[0], 403)
+        self.assertEqual(call("GET", "/api/barber/summary")[0], 401)
+        bt = call("POST", "/api/login", {"email": "barbero2@turnapp.test", "password": BARBER_PW})[1]["token"]
+        self.assertEqual(call("GET", "/api/barber/summary?date=mañana", token=bt)[0], 400)
+
     @unittest.skipUnless(REMOTE, "el límite por IP solo existe en la versión desplegada en AWS")
     def test_99_limite_de_solicitudes_por_ip(self):
         """Una inundación de intentos de ingreso desde una IP recibe 429 sin ejecutar el hash de contraseñas.
