@@ -248,6 +248,11 @@ class TurnAppApi(unittest.TestCase):
         bt = call("POST", "/api/login", {"email": "barbero2@turnapp.test", "password": BARBER_PW})[1]["token"]
         self.assertEqual(call("GET", "/api/barber/summary?date=2026-13-45", token=bt)[0], 400)
 
+    def test_20_horarios_de_barbero_inexistente(self):
+        s, r = call("GET", f"/api/slots?barber_id=99999&date={self.day}")
+        self.assertEqual((s, r["error"]), (404, "Barbero no encontrado"))
+        self.assertEqual(call("GET", f"/api/slots?barber_id=1&date={self.day}")[0], 200)  # un barbero real sigue funcionando
+
     @unittest.skipUnless(REMOTE, "el límite por IP solo existe en la versión desplegada en AWS")
     def test_99_limite_de_solicitudes_por_ip(self):
         """Una inundación de intentos de ingreso desde una IP recibe 429 sin ejecutar el hash de contraseñas.
