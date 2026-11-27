@@ -229,12 +229,14 @@ async function cancelTurn(t) {
 async function renderBarber() {
   if (view !== 'barber') return;
   const rows = await api(`/barber/agenda?date=${barberDate}`);
+  const resumen = await api(`/barber/summary?date=${barberDate}`);
   if (view !== 'barber') return;
   const done = rows.filter((r) => r.status === 'atendido').length, pend = rows.filter((r) => r.status === 'pendiente').length;
   app.replaceChildren(el('div', {},
     el('h1', {}, 'Agenda del barbero'),
     el('div', { class: 'field' }, el('label', { for: 'bdate' }, 'Fecha'), el('input', { id: 'bdate', type: 'date', value: barberDate, onchange: (e) => { barberDate = e.target.value || isoDate(0); renderBarber(); } })),
     el('p', { class: 'muted' }, `${rows.length} turnos · ${done} atendidos · ${pend} pendientes`),
+    el('p', { class: 'muted' }, `Ingresos del día: ${money(resumen.income)} · ${resumen.cancelado} cancelados`),
     rows.length ? rows.map((r) => el('article', { class: 'card row' },
       el('div', { class: 'row' }, el('span', { class: 'num' }, r.time), el('div', {}, el('strong', {}, r.client), el('div', { class: 'muted' }, `${r.service} · ${money(r.price)}`))),
       el('div', { class: 'row' }, el('span', { class: `badge b-${r.status}` }, r.status),

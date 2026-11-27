@@ -47,6 +47,46 @@ def new_client(tag):
     return call("POST", "/api/login", {"email": email, "password": "Clave1234"})[1]["token"]
 
 
+class HorarioConfigurable(unittest.TestCase):
+    """HU-03: el horario de atencion se configura sin tocar el codigo."""
+
+    def setUp(self):
+        sys.path.insert(0, ROOT)
+        import server
+        self.server = server
+
+    def test_horario_por_defecto(self):
+        slots = self.server.build_slots(9, 18)
+        self.assertEqual((slots[0], slots[-1], len(slots)), ("09:00", "17:30", 18))
+
+    def test_horario_personalizado(self):
+        slots = self.server.build_slots(8, 12)
+        self.assertEqual((slots[0], slots[-1], len(slots)), ("08:00", "11:30", 8))
+
+    def test_horario_invalido(self):
+        for apertura, cierre in ((12, 8), (9, 9), (-1, 10), (9, 25)):
+            with self.assertRaises(ValueError):
+                self.server.build_slots(apertura, cierre)
+
+
+class LimpiezaDeSesiones(unittest.TestCase):
+    """HU-02: las sesiones vencidas se eliminan y las vigentes se conservan."""
+
+    def test_purga_sesiones_vencidas(self):
+        sys.path.insert(0, ROOT)
+        import server
+        with tempfile.TemporaryDirectory() as tmp:
+            server.DB = os.path.join(tmp, "sesiones.db")
+            server.init_db()
+            with server.db() as c:
+                uid = c.execute("SELECT id FROM users LIMIT 1").fetchone()["id"]
+                c.execute("INSERT INTO sessions VALUES ('vencida', ?, ?)", (uid, time.time() - 10))
+                c.execute("INSERT INTO sessions VALUES ('vigente', ?, ?)", (uid, time.time() + 3600))
+                self.assertEqual(server.purge_expired_sessions(c), 1)
+                restantes = [r["token_hash"] for r in c.execute("SELECT token_hash FROM sessions")]
+            self.assertEqual(restantes, ["vigente"])
+
+
 class TurnAppApi(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -179,6 +219,57 @@ class TurnAppApi(unittest.TestCase):
             urllib.request.urlopen(req)
         except urllib.error.HTTPError as e:
             self.assertEqual(e.code, 400)
+
+    def test_15_reprogramar_turno(self):
+        tk = new_client("reprograma")
+        _, r = call("POST", "/api/turns", {"barber_id": 3, "service_id": 5, "date": self.day, "time": "10:00"}, tk)
+        s, _ = call("POST", f"/api/turns/{r['id']}/reschedule", {"date": self.day, "time": "10:30"}, tk)
+        self.assertEqual(s, 200)
+        slots = {x["time"]: x["available"] for x in call("GET", f"/api/slots?barber_id=3&date={self.day}")[1]}
+        self.assertTrue(slots["10:00"])       # el horario anterior queda libre
+        self.assertFalse(slots["10:30"])      # el nuevo queda ocupado
+        mine = call("GET", "/api/turns/mine", token=tk)[1]
+        self.assertEqual(mine[0]["time"], "10:30")
+
+    def test_16_reprogramar_a_horario_ocupado(self):
+        a, b = new_client("repro_a"), new_client("repro_b")
+        call("POST", "/api/turns", {"barber_id": 3, "service_id": 5, "date": self.day, "time": "12:00"}, b)
+        _, r = call("POST", "/api/turns", {"barber_id": 3, "service_id": 5, "date": self.day, "time": "12:30"}, a)
+        self.assertEqual(call("POST", f"/api/turns/{r['id']}/reschedule", {"date": self.day, "time": "12:00"}, a)[0], 409)
+
+    def test_17_reprogramar_turno_ajeno_o_invalido(self):
+        a, b = new_client("repro_duenio"), new_client("repro_intruso")
+        _, r = call("POST", "/api/turns", {"barber_id": 3, "service_id": 5, "date": self.day, "time": "13:00"}, a)
+        url = f"/api/turns/{r['id']}/reschedule"
+        self.assertEqual(call("POST", url, {"date": self.day, "time": "13:30"}, b)[0], 404)  # turno ajeno
+        ayer = (date.today() - timedelta(days=1)).isoformat()
+        self.assertEqual(call("POST", url, {"date": ayer, "time": "13:30"}, a)[0], 400)      # fecha pasada
+        self.assertEqual(call("POST", url, {"date": self.day, "time": "13:00"}, a)[0], 400)  # mismo horario
+
+    def test_18_resumen_del_dia_del_barbero(self):
+        bt = call("POST", "/api/login", {"email": "barbero2@turnapp.test", "password": BARBER_PW})[1]["token"]
+        dia = (date.today() + timedelta(days=21)).isoformat()
+        antes = call("GET", f"/api/barber/summary?date={dia}", token=bt)[1]
+        a, b = new_client("resumen_a"), new_client("resumen_b")
+        _, r1 = call("POST", "/api/turns", {"barber_id": 3, "service_id": 5, "date": dia, "time": "09:00"}, a)
+        call("POST", "/api/turns", {"barber_id": 3, "service_id": 5, "date": dia, "time": "09:30"}, b)
+        self.assertEqual(call("POST", f"/api/turns/{r1['id']}/status", {"status": "atendido"}, bt)[0], 200)
+        despues = call("GET", f"/api/barber/summary?date={dia}", token=bt)[1]
+        self.assertEqual(despues["pendiente"] - antes["pendiente"], 1)
+        self.assertEqual(despues["atendido"] - antes["atendido"], 1)
+        self.assertEqual(despues["income"] - antes["income"], 18000)  # corte clasico
+
+    def test_19_resumen_solo_para_barberos(self):
+        tk = new_client("resumen_cliente")
+        self.assertEqual(call("GET", "/api/barber/summary", token=tk)[0], 403)
+        self.assertEqual(call("GET", "/api/barber/summary")[0], 401)
+        bt = call("POST", "/api/login", {"email": "barbero2@turnapp.test", "password": BARBER_PW})[1]["token"]
+        self.assertEqual(call("GET", "/api/barber/summary?date=2026-13-45", token=bt)[0], 400)
+
+    def test_20_horarios_de_barbero_inexistente(self):
+        s, r = call("GET", f"/api/slots?barber_id=99999&date={self.day}")
+        self.assertEqual((s, r["error"]), (404, "Barbero no encontrado"))
+        self.assertEqual(call("GET", f"/api/slots?barber_id=1&date={self.day}")[0], 200)  # un barbero real sigue funcionando
 
     @unittest.skipUnless(REMOTE, "el límite por IP solo existe en la versión desplegada en AWS")
     def test_99_limite_de_solicitudes_por_ip(self):

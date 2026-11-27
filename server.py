@@ -2,7 +2,8 @@
 """TurnApp MVP: servidor HTTP + API JSON + SQLite (solo biblioteca estandar).
 
 Uso:  python3 server.py        ->  http://127.0.0.1:8000
-Variables opcionales: TURNAPP_DB (ruta de la base), TURNAPP_PORT.
+Variables opcionales: TURNAPP_DB (ruta de la base), TURNAPP_PORT,
+TURNAPP_OPEN_HOUR y TURNAPP_CLOSE_HOUR (horario de atencion, por defecto 9 y 18).
 """
 import hashlib
 import hmac
@@ -23,7 +24,18 @@ DB = os.environ.get("TURNAPP_DB", os.path.join(BASE, "turnapp.db"))
 HOST = "127.0.0.1"  # solo local: el MVP no esta pensado para exponerse a internet
 PORT = int(os.environ.get("TURNAPP_PORT", "8000"))
 
-SLOTS = [f"{h:02d}:{m:02d}" for h in range(9, 18) for m in (0, 30)]
+
+
+def build_slots(open_hour, close_hour):
+    """Horas de atencion cada 30 minutos entre la apertura (inclusive) y el cierre (exclusive)."""
+    if not (isinstance(open_hour, int) and isinstance(close_hour, int) and 0 <= open_hour < close_hour <= 24):
+        raise ValueError("Horario inválido: TURNAPP_OPEN_HOUR debe ser menor que TURNAPP_CLOSE_HOUR (0 a 24)")
+    return [f"{h:02d}:{m:02d}" for h in range(open_hour, close_hour) for m in (0, 30)]
+
+
+OPEN_HOUR = int(os.environ.get("TURNAPP_OPEN_HOUR", "9"))
+CLOSE_HOUR = int(os.environ.get("TURNAPP_CLOSE_HOUR", "18"))
+SLOTS = build_slots(OPEN_HOUR, CLOSE_HOUR)
 SESSION_TTL = 8 * 3600
 MAX_BODY = 10_000
 MAX_ACTIVE_TURNS = 3
@@ -137,6 +149,11 @@ def register(c, user, body, **_):
     return 201, {"ok": True}
 
 
+def purge_expired_sessions(c):
+    """HU-02: elimina las sesiones vencidas y devuelve cuantas borro."""
+    return c.execute("DELETE FROM sessions WHERE expires<=?", (time.time(),)).rowcount
+
+
 def login(c, user, body, **_):
     email = clean_text(body.get("email"), "Correo", 5, 320).lower()
     password = body.get("password")
@@ -149,6 +166,7 @@ def login(c, user, body, **_):
         FAILED[email] = (tries, time.time() + 60 if tries >= 5 else 0)
         raise ApiError(401, "Correo o contraseña incorrectos")
     FAILED.pop(email, None)
+    purge_expired_sessions(c)
     token = secrets.token_urlsafe(32)
     c.execute("INSERT INTO sessions VALUES (?,?,?)",
               (hashlib.sha256(token.encode()).hexdigest(), row["id"], time.time() + SESSION_TTL))
@@ -183,6 +201,7 @@ def shops(c, user, body, **_):
 def slots(c, user, body, query=None, **_):
     barber_id = query.get("barber_id", [""])[0]
     require(barber_id.isdigit(), 400, "barber_id inválido")
+    require(c.execute("SELECT 1 FROM barbers WHERE id=?", (barber_id,)).fetchone(), 404, "Barbero no encontrado")
     d = parse_date(query.get("date", [""])[0])
     require(date.today() <= d <= date.today() + timedelta(days=30), 400, "Fecha fuera del rango permitido (30 días)")
     taken = {r["time"] for r in c.execute(
@@ -211,6 +230,34 @@ def create_turn(c, user, body, **_):
     except sqlite3.IntegrityError:
         raise ApiError(409, "Ese horario acaba de ser tomado. Elija otro")
     return 201, {"id": cur.lastrowid}
+
+
+def check_slot(date_value, hour):
+    """Valida fecha y hora de un turno (rango de 30 dias, hora de atencion, no pasada) y devuelve la fecha."""
+    d = parse_date(date_value)
+    require(hour in SLOTS, 400, "Hora inválida")
+    require(date.today() <= d <= date.today() + timedelta(days=30), 400, "Fecha fuera del rango permitido (30 días)")
+    require(not slot_is_past(d.isoformat(), hour), 400, "Esa hora ya pasó")
+    return d
+
+
+def reschedule_turn(c, user, body, turn_id=None, **_):
+    """HU-04: el cliente cambia la fecha u hora de un turno pendiente propio."""
+    require(user and user["role"] == "cliente", 403, "No autorizado")
+    t = c.execute("SELECT * FROM turns WHERE id=? AND user_id=?", (turn_id, user["id"])).fetchone()
+    require(t, 404, "Turno no encontrado")
+    require(t["status"] == "pendiente", 409, "Solo se pueden reprogramar turnos pendientes")
+    starts = datetime.strptime(f"{t['date']} {t['time']}", "%Y-%m-%d %H:%M")
+    require(starts - datetime.now() >= timedelta(minutes=CANCEL_MIN_MINUTES), 409,
+            f"Solo se puede reprogramar hasta {CANCEL_MIN_MINUTES} minutos antes del turno")
+    new_hour = body.get("time")
+    d = check_slot(body.get("date"), new_hour)
+    require((d.isoformat(), new_hour) != (t["date"], t["time"]), 400, "El nuevo horario es igual al actual")
+    try:
+        c.execute("UPDATE turns SET date=?, time=? WHERE id=?", (d.isoformat(), new_hour, turn_id))
+    except sqlite3.IntegrityError:
+        raise ApiError(409, "Ese horario ya está ocupado. Elija otro")
+    return 200, {"ok": True}
 
 
 TURN_SQL = """SELECT t.id,t.date,t.time,t.status,t.barber_id,sh.name AS shop,b.name AS barber,
@@ -255,6 +302,21 @@ def barber_agenda(c, user, body, query=None, **_):
     return 200, [dict(r) for r in rows]
 
 
+def barber_summary(c, user, body, query=None, **_):
+    """HU-05: resumen del dia del barbero (turnos por estado e ingreso de los atendidos)."""
+    require(user and user["role"] == "barbero", 403, "No autorizado")
+    d = parse_date(query.get("date", [date.today().isoformat()])[0])
+    out = {"date": d.isoformat(), "pendiente": 0, "atendido": 0, "cancelado": 0, "income": 0}
+    rows = c.execute("SELECT t.status, COUNT(*) AS n, COALESCE(SUM(sv.price), 0) AS total FROM turns t "
+                     "JOIN services sv ON sv.id=t.service_id WHERE t.barber_id=? AND t.date=? GROUP BY t.status",
+                     (user["barber_id"], d.isoformat())).fetchall()
+    for r in rows:
+        out[r["status"]] = r["n"]
+        if r["status"] == "atendido":
+            out["income"] = r["total"]
+    return 200, out
+
+
 def set_status(c, user, body, turn_id=None, **_):
     require(user and user["role"] == "barbero", 403, "No autorizado")
     status = body.get("status")
@@ -276,8 +338,10 @@ ROUTES = [
     ("POST", re.compile(r"^/api/turns$"), create_turn),
     ("GET", re.compile(r"^/api/turns/mine$"), my_turns),
     ("POST", re.compile(r"^/api/turns/(?P<turn_id>\d+)/cancel$"), cancel_turn),
+    ("POST", re.compile(r"^/api/turns/(?P<turn_id>\d+)/reschedule$"), reschedule_turn),
     ("POST", re.compile(r"^/api/turns/(?P<turn_id>\d+)/status$"), set_status),
     ("GET", re.compile(r"^/api/barber/agenda$"), barber_agenda),
+    ("GET", re.compile(r"^/api/barber/summary$"), barber_summary),
 ]
 
 
