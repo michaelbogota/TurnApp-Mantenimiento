@@ -47,6 +47,28 @@ def new_client(tag):
     return call("POST", "/api/login", {"email": email, "password": "Clave1234"})[1]["token"]
 
 
+class HorarioConfigurable(unittest.TestCase):
+    """HU-03: el horario de atencion se configura sin tocar el codigo."""
+
+    def setUp(self):
+        sys.path.insert(0, ROOT)
+        import server
+        self.server = server
+
+    def test_horario_por_defecto(self):
+        slots = self.server.build_slots(9, 18)
+        self.assertEqual((slots[0], slots[-1], len(slots)), ("09:00", "17:30", 18))
+
+    def test_horario_personalizado(self):
+        slots = self.server.build_slots(8, 12)
+        self.assertEqual((slots[0], slots[-1], len(slots)), ("08:00", "11:30", 8))
+
+    def test_horario_invalido(self):
+        for apertura, cierre in ((12, 8), (9, 9), (-1, 10), (9, 25)):
+            with self.assertRaises(ValueError):
+                self.server.build_slots(apertura, cierre)
+
+
 class TurnAppApi(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
